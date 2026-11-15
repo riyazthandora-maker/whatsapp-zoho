@@ -12,7 +12,7 @@
     },
     {
       "path": "/api/send-dunning",
-      "schedule": "0 4 * * *"
+      "schedule": "0 7 * * 1-6"
     },
     {
       "path": "/api/morning-digest",
