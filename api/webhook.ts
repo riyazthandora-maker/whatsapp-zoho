@@ -23,6 +23,7 @@ import {
   getAdminTasks,
   getAdminTasksForRep,
   addAllowedPhones,
+  addAllowedRep,
   setAllowAll,
   setAllowList,
   getAllowStatus,
@@ -93,12 +94,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     return res.status(200).end();
   }
 
-  if (message.type !== 'text' && message.type !== 'button') return res.status(200).end();
+  if (message.type !== 'text') return res.status(200).end();
 
-  const text =
-    message.type === 'button'
-      ? (message.button?.text ?? '')
-      : (message.text?.body?.trim() ?? '');
+  const text = message.text?.body?.trim() ?? '';
 
   if (!text) return res.status(200).end();
 
@@ -252,6 +250,7 @@ async function handleAdminCommand(phone: string, cmd: ReturnType<typeof parseAdm
     }
     case 'tasks_of':     return sendText(phone, await getAdminTasksForRep(cmd.name));
     case 'allow_phones': return sendText(phone, await addAllowedPhones(cmd.raw));
+    case 'allow_rep':    return sendText(phone, await addAllowedRep(cmd.name));
     case 'allow_all':    return sendText(phone, await setAllowAll());
     case 'allow_on':     return sendText(phone, await setAllowList());
     case 'allow_status': return sendText(phone, await getAllowStatus());

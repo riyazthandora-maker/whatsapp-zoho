@@ -1,7 +1,7 @@
 import PDFDocument from 'pdfkit';
 import { supabase } from './supabase';
 import { syncCustomers } from './sync';
-import { getAllOpenTasks, getOpenTasksByRepName, addToAllowlist, setDunningFilterMode, clearAllowlist, getAllowlistedPhones, getDunningFilterMode, normalizePhone as normPhone } from './dunning';
+import { getAllOpenTasks, getOpenTasksByRepName, addToAllowlist, setDunningFilterMode, clearAllowlist, getAllowlistedPhones, getDunningFilterMode, getPhonesForSalesExec, normalizePhone as normPhone } from './dunning';
 import { runDunningJob } from './dunning-runner';
 
 export type AdminCommand =
@@ -14,6 +14,7 @@ export type AdminCommand =
   | { type: 'tasks' }
   | { type: 'tasks_of'; name: string }
   | { type: 'allow_phones'; raw: string }
+  | { type: 'allow_rep'; name: string }
   | { type: 'allow_all' }
   | { type: 'allow_on' }
   | { type: 'allow_status' }
@@ -56,6 +57,8 @@ export function parseAdminCommand(text: string): AdminCommand {
   if (/^allow\s+on$/i.test(t)) return { type: 'allow_on' };
   if (/^allow\s+status$/i.test(t)) return { type: 'allow_status' };
   if (/^allow\s+clear$/i.test(t)) return { type: 'allow_clear' };
+  const allowRepMatch = t.match(/^allow\s+rep\s+(.+)$/i);
+  if (allowRepMatch) return { type: 'allow_rep', name: allowRepMatch[1].trim() };
   const allowMatch = t.match(/^allow\s+(.+)$/i);
   if (allowMatch) return { type: 'allow_phones', raw: allowMatch[1] };
   if (/^(admin\s+)?help$/i.test(t)) return { type: 'help' };
@@ -257,6 +260,17 @@ export async function clearAllowedPhones(): Promise<string> {
   return '🗑️ Allowlist cleared. Add phones with *ALLOW <number>, <number>, ...*';
 }
 
+export async function addAllowedRep(name: string): Promise<string> {
+  const phones = await getPhonesForSalesExec(name);
+  if (!phones.length) {
+    return `No customers found assigned to a salesman matching *"${name}"*. Check the name and try again.`;
+  }
+  const added = await addToAllowlist(phones);
+  const mode = await getDunningFilterMode();
+  const modeNote = mode === 'all' ? '\n\n_Note: filter is currently OFF (allow all). Send *ALLOW ON* to enable it._' : '';
+  return `✅ Added *${added}* phone(s) for salesman matching *"${name}"* (${phones.length - added} already in list, ${phones.length} total customers).${modeNote}`;
+}
+
 const fmtDate = (s: string) =>
   new Date(s).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
 
@@ -389,7 +403,8 @@ export const ADMIN_HELP =
   `• \`tasks of <name>\` — View tasks for a specific rep\n` +
   `• \`report\` — PDF: last 30 days commitments & tasks (available to all)\n\n` +
   `*Dunning Filter*\n\n` +
-  `• \`allow <+971...>, <+971...>\` — Add phones to allowlist\n` +
+  `• \`allow rep <name>\` — Add all customers under a salesman (partial match)\n` +
+  `• \`allow <+971...>, <+971...>\` — Add specific phones to allowlist\n` +
   `• \`allow all\` — Disable filter, send to all customers\n` +
   `• \`allow on\` — Re-enable the allowlist filter\n` +
   `• \`allow status\` — Show current filter mode + allowlist\n` +

@@ -354,3 +354,13 @@ export async function addToAllowlist(phones: string[]): Promise<number> {
 export async function clearAllowlist(): Promise<void> {
   await supabase.from('dunning_allowlist').delete().neq('phone', '');
 }
+
+export async function getPhonesForSalesExec(name: string): Promise<string[]> {
+  const { data } = await supabase
+    .from('zoho_customers')
+    .select('phone')
+    .ilike('sales_exec_name', `%${name}%`);
+  return (data ?? [])
+    .map((r: any) => normalizePhone(r.phone ?? ''))
+    .filter(p => p.length >= 7);
+}
