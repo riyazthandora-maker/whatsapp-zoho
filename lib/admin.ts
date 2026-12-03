@@ -23,7 +23,7 @@ export type AdminCommand =
   | { type: 'dunning_status' }
   | { type: 'dunning_config' }
   | { type: 'set_dunning_advance'; days: number }
-  | { type: 'set_dunning_followup'; n: 1 | 2 | 3; days: number }
+  | { type: 'set_dunning_followup'; n: 1 | 2; days: number }
   | { type: 'set_dunning_holiday_add'; date: string }
   | { type: 'set_dunning_holiday_remove'; date: string }
   | { type: 'set_dunning_holiday_clear' }
@@ -75,8 +75,8 @@ export function parseAdminCommand(text: string): AdminCommand {
   const setAdvanceMatch = t.match(/^dunning\s+set\s+advance\s+(\d+)$/i);
   if (setAdvanceMatch) return { type: 'set_dunning_advance', days: parseInt(setAdvanceMatch[1], 10) };
 
-  const setFollowupMatch = t.match(/^dunning\s+set\s+followup([123])\s+(\d+)$/i);
-  if (setFollowupMatch) return { type: 'set_dunning_followup', n: parseInt(setFollowupMatch[1], 10) as 1|2|3, days: parseInt(setFollowupMatch[2], 10) };
+  const setFollowupMatch = t.match(/^dunning\s+set\s+followup([12])\s+(\d+)$/i);
+  if (setFollowupMatch) return { type: 'set_dunning_followup', n: parseInt(setFollowupMatch[1], 10) as 1|2, days: parseInt(setFollowupMatch[2], 10) };
 
   const holidayAddMatch = t.match(/^dunning\s+set\s+holiday\s+add\s+(\d{4}-\d{2}-\d{2})$/i);
   if (holidayAddMatch) return { type: 'set_dunning_holiday_add', date: holidayAddMatch[1] };
@@ -424,7 +424,6 @@ export async function getDunningConfig(): Promise<string> {
     `📅 Advance notice:  *${s.advance_days} days* before due date`,
     `🔁 Follow-up 1:     *${s.followup_1_days} days* after overdue notice`,
     `🔁 Follow-up 2:     *${s.followup_2_days} days* after follow-up 1`,
-    `⚠️ Follow-up 3:     *${s.followup_3_days} days* after follow-up 2`,
     '',
     '🚫 *Holiday skip:* Sundays (always)',
   ];
@@ -443,9 +442,9 @@ export async function setDunningAdvance(days: number): Promise<string> {
   return `✅ Advance notice set to *${days} days* before due date.`;
 }
 
-export async function setDunningFollowup(n: 1 | 2 | 3, days: number): Promise<string> {
+export async function setDunningFollowup(n: 1 | 2, days: number): Promise<string> {
   if (days < 1 || days > 30) return '❌ Follow-up days must be between 1 and 30.';
-  const key = `followup_${n}_days` as 'followup_1_days' | 'followup_2_days' | 'followup_3_days';
+  const key = `followup_${n}_days` as 'followup_1_days' | 'followup_2_days';
   await updateFollowupSchedule({ [key]: days });
   return `✅ Follow-up ${n} set to *${days} days* after the previous message.`;
 }
@@ -530,7 +529,6 @@ export const ADMIN_HELP =
   `• \`dunning set advance <N>\` — Advance notice days before due\n` +
   `• \`dunning set followup1 <N>\` — Days after overdue notice\n` +
   `• \`dunning set followup2 <N>\` — Days after follow-up 1\n` +
-  `• \`dunning set followup3 <N>\` — Days after follow-up 2\n` +
   `• \`dunning set holiday add YYYY-MM-DD\` — Add public holiday\n` +
   `• \`dunning set holiday remove YYYY-MM-DD\` — Remove holiday\n` +
   `• \`dunning set holiday clear\` — Clear all holidays\n` +

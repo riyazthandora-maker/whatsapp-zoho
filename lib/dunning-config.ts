@@ -4,7 +4,6 @@ export interface FollowupSchedule {
   advance_days: number;
   followup_1_days: number;
   followup_2_days: number;
-  followup_3_days: number;
   holidays: string[]; // YYYY-MM-DD
 }
 
@@ -12,7 +11,6 @@ const DEFAULTS: FollowupSchedule = {
   advance_days: 7,
   followup_1_days: 2,
   followup_2_days: 3,
-  followup_3_days: 3,
   holidays: [],
 };
 

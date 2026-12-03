@@ -288,47 +288,5 @@ export async function runDunningJob(): Promise<DunningRunResult> {
     errors.push(`followup2-fetch: ${err?.message}`);
   }
 
-  // Step 5: 3rd follow-up (final notice) — message only
-  try {
-    const toFinalize = await getCommitmentsForFollowup(4, config.followup_3_days * 24);
-    const finalByPhone = new Map<string, CommitmentRecord[]>();
-    for (const c of toFinalize) {
-      const list = finalByPhone.get(c.customer_phone) ?? [];
-      list.push(c);
-      finalByPhone.set(c.customer_phone, list);
-    }
-    for (const [phone, group] of finalByPhone) {
-      try {
-        const total = group.reduce((s, c) => s + c.amount, 0);
-        const invStr = invoiceList(group);
-        const oldest = group.reduce((a, b) =>
-          (a.template_sent_at ?? a.created_at) < (b.template_sent_at ?? b.created_at) ? a : b
-        );
-        const daysOverdue = Math.floor(
-          (Date.now() - new Date(oldest.template_sent_at ?? oldest.created_at).getTime()) / 86_400_000
-        );
-        for (const c of group) {
-          await updateCommitment(c.id, {
-            template_step: 5,
-            template_sent_at: new Date().toISOString(),
-          });
-        }
-        await sendTemplate(phone, 'payment_final_notice', 'en', [
-          group[0].customer_name,
-          invStr,
-          fmtAmount(total),
-          String(daysOverdue),
-          COMPANY(),
-        ]);
-        preview.push(`[final] ${group[0].customer_name} | ${invStr} | AED ${fmtAmount(total)} (${daysOverdue}d) → ${phone}`);
-        finalized++;
-      } catch (err: any) {
-        errors.push(`final/${phone}: ${err?.message}`);
-      }
-    }
-  } catch (err: any) {
-    errors.push(`final-fetch: ${err?.message}`);
-  }
-
   return { sent, advanced, finalized, elapsed_ms: Date.now() - t0, errors, preview };
 }
