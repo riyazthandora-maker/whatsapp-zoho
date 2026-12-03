@@ -19,6 +19,7 @@ export type AdminCommand =
   | { type: 'allow_on' }
   | { type: 'allow_status' }
   | { type: 'allow_clear' }
+  | { type: 'dunning_status' }
   | { type: 'help' }
   | { type: 'unknown' };
 
@@ -61,6 +62,7 @@ export function parseAdminCommand(text: string): AdminCommand {
   if (allowRepMatch) return { type: 'allow_rep', name: allowRepMatch[1].trim() };
   const allowMatch = t.match(/^allow\s+(.+)$/i);
   if (allowMatch) return { type: 'allow_phones', raw: allowMatch[1] };
+  if (/^dunning\s+status$/i.test(t)) return { type: 'dunning_status' };
   if (/^(admin\s+)?help$/i.test(t)) return { type: 'help' };
 
   return { type: 'unknown' };
@@ -391,6 +393,54 @@ export async function generateReportPdf(repId?: string): Promise<Buffer> {
   });
 }
 
+export async function getDunningStatus(): Promise<string> {
+  const todayStart = new Date();
+  todayStart.setUTCHours(0, 0, 0, 0);
+  // Shift to Dubai midnight (UTC+4)
+  const dubaiMidnightUTC = new Date(todayStart.getTime() - 4 * 60 * 60 * 1000);
+
+  const { data, error } = await supabase
+    .from('collection_commitments')
+    .select('template_step, customer_name, invoice_number, amount, status')
+    .gte('template_sent_at', dubaiMidnightUTC.toISOString());
+
+  if (error) return `Failed to fetch dunning status: ${error.message}`;
+
+  const rows = (data ?? []) as { template_step: number; customer_name: string; invoice_number: string; amount: number; status: string }[];
+
+  if (!rows.length) return '*Dunning Status — Today*\n\n_No messages sent today._';
+
+  const stepLabel: Record<number, string> = {
+    2: '📨 Initial',
+    3: '🔁 Follow-up',
+    4: '⚠️ Final notice',
+  };
+
+  const byStep = new Map<number, typeof rows>();
+  for (const r of rows) {
+    const list = byStep.get(r.template_step) ?? [];
+    list.push(r);
+    byStep.set(r.template_step, list);
+  }
+
+  const totalAmount = rows.reduce((s, r) => s + Number(r.amount), 0);
+  const lines: string[] = [`*Dunning Status — Today (${rows.length} message${rows.length !== 1 ? 's' : ''})*`];
+
+  for (const step of [2, 3, 4]) {
+    const group = byStep.get(step);
+    if (!group?.length) continue;
+    const label = stepLabel[step] ?? `Step ${step}`;
+    const stepTotal = group.reduce((s, r) => s + Number(r.amount), 0);
+    lines.push(`\n${label} — *${group.length}* sent (${fmtAED(stepTotal)})`);
+    for (const r of group) {
+      lines.push(`  • ${r.customer_name} · ${r.invoice_number} · ${fmtAED(r.amount)}`);
+    }
+  }
+
+  lines.push(`\n_Total exposure today: ${fmtAED(totalAmount)}_`);
+  return lines.join('\n');
+}
+
 export const ADMIN_HELP =
   `*Admin Commands*\n\n` +
   `• \`add rep <Name>, <+phone>\` — Register a new rep\n` +
@@ -399,6 +449,7 @@ export const ADMIN_HELP =
   `• \`audit [N]\` — Last N requests (default 10)\n` +
   `• \`sync\` — Refresh Zoho customer list now\n` +
   `• \`run dunning\` — Manually trigger a dunning run now\n` +
+  `• \`dunning status\` — Today's dunning messages by step\n` +
   `• \`tasks\` — View all open collection tasks (max 25)\n` +
   `• \`tasks of <name>\` — View tasks for a specific rep\n` +
   `• \`report\` — PDF: last 30 days commitments & tasks (available to all)\n\n` +

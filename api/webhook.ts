@@ -28,6 +28,7 @@ import {
   setAllowList,
   getAllowStatus,
   clearAllowedPhones,
+  getDunningStatus,
   generateReportPdf,
   ADMIN_HELP,
 } from '../lib/admin';
@@ -263,6 +264,7 @@ async function handleAdminCommand(phone: string, cmd: ReturnType<typeof parseAdm
       await sendText(phone, '⏳ Running dunning job...');
       return sendText(phone, await triggerDunningRun());
     }
+    case 'dunning_status': return sendText(phone, await getDunningStatus());
     case 'help': return sendText(phone, ADMIN_HELP);
   }
 }
