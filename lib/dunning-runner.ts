@@ -12,6 +12,7 @@ import {
   getDunningFilterMode,
   getAllowlistedPhones,
 } from './dunning';
+import { getFollowupSchedule, isTodayHoliday } from './dunning-config';
 import type { CommitmentRecord } from '../types';
 
 const COMPANY = () => process.env.COMPANY_NAME || 'Our Company';
@@ -78,10 +79,15 @@ export interface DunningRunResult {
 export async function runDunningJob(): Promise<DunningRunResult> {
   const t0 = Date.now();
 
-  const [filterMode, allowedPhones] = await Promise.all([
+  const [config, filterMode, allowedPhones] = await Promise.all([
+    getFollowupSchedule(),
     getDunningFilterMode(),
     getAllowlistedPhones(),
   ]);
+
+  if (isTodayHoliday(config)) {
+    return { sent: 0, advanced: 0, finalized: 0, elapsed_ms: Date.now() - t0, errors: ['Skipped — holiday'], preview: [] };
+  }
   const phoneFilterActive = filterMode === 'allowlist' && allowedPhones.size > 0;
   let sent = 0;
   let advanced = 0;
@@ -99,9 +105,9 @@ export async function runDunningJob(): Promise<DunningRunResult> {
     filteredOD.forEach(i => overdueCustomerNames.add(i.customer_name.trim().toUpperCase()));
   } catch { /* non-fatal */ }
 
-  // Step 1: Advance notice (due in 7 days)
+  // Step 1: Advance notice
   try {
-    const upcoming = await getUpcomingDueInvoices(7);
+    const upcoming = await getUpcomingDueInvoices(config.advance_days);
     const filteredUpcoming = upcoming.filter(
       i => !overdueCustomerNames.has(i.customer_name.trim().toUpperCase())
     );
@@ -212,9 +218,9 @@ export async function runDunningJob(): Promise<DunningRunResult> {
     errors.push(`overdue-fetch: ${err?.message}`);
   }
 
-  // Step 3: Follow-up (step 2, no reply in 24h) — one message per customer
+  // Step 3: 1st follow-up — one message per customer
   try {
-    const toFollow = await getCommitmentsForFollowup(2, 24);
+    const toFollow = await getCommitmentsForFollowup(2, config.followup_1_days * 24);
     const followByPhone = new Map<string, CommitmentRecord[]>();
     for (const c of toFollow) {
       const list = followByPhone.get(c.customer_phone) ?? [];
@@ -247,9 +253,44 @@ export async function runDunningJob(): Promise<DunningRunResult> {
     errors.push(`followup-fetch: ${err?.message}`);
   }
 
-  // Step 4: Final notice (step 3, no reply in 72h) — one message + one task per customer
+  // Step 4: 2nd follow-up — message only
   try {
-    const toFinalize = await getCommitmentsForFollowup(3, 72);
+    const toFollow2 = await getCommitmentsForFollowup(3, config.followup_2_days * 24);
+    const follow2ByPhone = new Map<string, CommitmentRecord[]>();
+    for (const c of toFollow2) {
+      const list = follow2ByPhone.get(c.customer_phone) ?? [];
+      list.push(c);
+      follow2ByPhone.set(c.customer_phone, list);
+    }
+    for (const [phone, group] of follow2ByPhone) {
+      try {
+        const total = group.reduce((s, c) => s + c.amount, 0);
+        const invStr = invoiceList(group);
+        for (const c of group) {
+          await updateCommitment(c.id, {
+            template_step: 4,
+            template_sent_at: new Date().toISOString(),
+          });
+        }
+        await sendTemplate(phone, 'payment_followup', 'en', [
+          group[0].customer_name,
+          invStr,
+          fmtAmount(total),
+          COMPANY(),
+        ]);
+        preview.push(`[followup2] ${group[0].customer_name} | ${invStr} | AED ${fmtAmount(total)} → ${phone}`);
+        advanced++;
+      } catch (err: any) {
+        errors.push(`followup2/${phone}: ${err?.message}`);
+      }
+    }
+  } catch (err: any) {
+    errors.push(`followup2-fetch: ${err?.message}`);
+  }
+
+  // Step 5: 3rd follow-up (final notice) — message only
+  try {
+    const toFinalize = await getCommitmentsForFollowup(4, config.followup_3_days * 24);
     const finalByPhone = new Map<string, CommitmentRecord[]>();
     for (const c of toFinalize) {
       const list = finalByPhone.get(c.customer_phone) ?? [];
@@ -266,27 +307,12 @@ export async function runDunningJob(): Promise<DunningRunResult> {
         const daysOverdue = Math.floor(
           (Date.now() - new Date(oldest.template_sent_at ?? oldest.created_at).getTime()) / 86_400_000
         );
-        const taskDueDate = new Date();
-        taskDueDate.setDate(taskDueDate.getDate() + 1);
-
         for (const c of group) {
           await updateCommitment(c.id, {
-            template_step: 4,
+            template_step: 5,
             template_sent_at: new Date().toISOString(),
-            status: 'escalated',
           });
         }
-        const allInvoices = group.map(c => c.invoice_number).join(', ');
-        await createRepTask({
-          rep_id: group[0].assigned_rep_id,
-          customer_zoho_id: group[0].customer_zoho_id,
-          customer_name: group[0].customer_name,
-          invoice_number: group[0].invoice_number,
-          amount: total,
-          task_type: 'escalation',
-          due_date: taskDueDate.toISOString().split('T')[0],
-          note: `No response after 3 WhatsApp messages (${daysOverdue}d overdue)${group.length > 1 ? ` | Invoices: ${allInvoices}` : ''}`,
-        });
         await sendTemplate(phone, 'payment_final_notice', 'en', [
           group[0].customer_name,
           invStr,
@@ -294,7 +320,7 @@ export async function runDunningJob(): Promise<DunningRunResult> {
           String(daysOverdue),
           COMPANY(),
         ]);
-        preview.push(`[final] ${group[0].customer_name} | ${invStr} | AED ${fmtAmount(total)} (${daysOverdue}d overdue) → ${phone}`);
+        preview.push(`[final] ${group[0].customer_name} | ${invStr} | AED ${fmtAmount(total)} (${daysOverdue}d) → ${phone}`);
         finalized++;
       } catch (err: any) {
         errors.push(`final/${phone}: ${err?.message}`);

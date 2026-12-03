@@ -29,6 +29,12 @@ import {
   getAllowStatus,
   clearAllowedPhones,
   getDunningStatus,
+  getDunningConfig,
+  setDunningAdvance,
+  setDunningFollowup,
+  setDunningHolidayAdd,
+  setDunningHolidayRemove,
+  setDunningHolidayClear,
   generateReportPdf,
   ADMIN_HELP,
 } from '../lib/admin';
@@ -265,6 +271,12 @@ async function handleAdminCommand(phone: string, cmd: ReturnType<typeof parseAdm
       return sendText(phone, await triggerDunningRun());
     }
     case 'dunning_status': return sendText(phone, await getDunningStatus());
+    case 'dunning_config': return sendText(phone, await getDunningConfig());
+    case 'set_dunning_advance': return sendText(phone, await setDunningAdvance(cmd.days));
+    case 'set_dunning_followup': return sendText(phone, await setDunningFollowup(cmd.n, cmd.days));
+    case 'set_dunning_holiday_add': return sendText(phone, await setDunningHolidayAdd(cmd.date));
+    case 'set_dunning_holiday_remove': return sendText(phone, await setDunningHolidayRemove(cmd.date));
+    case 'set_dunning_holiday_clear': return sendText(phone, await setDunningHolidayClear());
     case 'help': return sendText(phone, ADMIN_HELP);
   }
 }

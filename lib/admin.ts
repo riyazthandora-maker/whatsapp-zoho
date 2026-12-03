@@ -3,6 +3,7 @@ import { supabase } from './supabase';
 import { syncCustomers } from './sync';
 import { getAllOpenTasks, getOpenTasksByRepName, addToAllowlist, setDunningFilterMode, clearAllowlist, getAllowlistedPhones, getDunningFilterMode, getPhonesForSalesExec, normalizePhone as normPhone } from './dunning';
 import { runDunningJob } from './dunning-runner';
+import { getFollowupSchedule, updateFollowupSchedule } from './dunning-config';
 
 export type AdminCommand =
   | { type: 'add_rep'; name: string; phone: string }
@@ -20,6 +21,12 @@ export type AdminCommand =
   | { type: 'allow_status' }
   | { type: 'allow_clear' }
   | { type: 'dunning_status' }
+  | { type: 'dunning_config' }
+  | { type: 'set_dunning_advance'; days: number }
+  | { type: 'set_dunning_followup'; n: 1 | 2 | 3; days: number }
+  | { type: 'set_dunning_holiday_add'; date: string }
+  | { type: 'set_dunning_holiday_remove'; date: string }
+  | { type: 'set_dunning_holiday_clear' }
   | { type: 'help' }
   | { type: 'unknown' };
 
@@ -63,6 +70,22 @@ export function parseAdminCommand(text: string): AdminCommand {
   const allowMatch = t.match(/^allow\s+(.+)$/i);
   if (allowMatch) return { type: 'allow_phones', raw: allowMatch[1] };
   if (/^dunning\s+status$/i.test(t)) return { type: 'dunning_status' };
+  if (/^dunning\s+config$/i.test(t)) return { type: 'dunning_config' };
+
+  const setAdvanceMatch = t.match(/^dunning\s+set\s+advance\s+(\d+)$/i);
+  if (setAdvanceMatch) return { type: 'set_dunning_advance', days: parseInt(setAdvanceMatch[1], 10) };
+
+  const setFollowupMatch = t.match(/^dunning\s+set\s+followup([123])\s+(\d+)$/i);
+  if (setFollowupMatch) return { type: 'set_dunning_followup', n: parseInt(setFollowupMatch[1], 10) as 1|2|3, days: parseInt(setFollowupMatch[2], 10) };
+
+  const holidayAddMatch = t.match(/^dunning\s+set\s+holiday\s+add\s+(\d{4}-\d{2}-\d{2})$/i);
+  if (holidayAddMatch) return { type: 'set_dunning_holiday_add', date: holidayAddMatch[1] };
+
+  const holidayRemoveMatch = t.match(/^dunning\s+set\s+holiday\s+remove\s+(\d{4}-\d{2}-\d{2})$/i);
+  if (holidayRemoveMatch) return { type: 'set_dunning_holiday_remove', date: holidayRemoveMatch[1] };
+
+  if (/^dunning\s+set\s+holiday\s+clear$/i.test(t)) return { type: 'set_dunning_holiday_clear' };
+
   if (/^(admin\s+)?help$/i.test(t)) return { type: 'help' };
 
   return { type: 'unknown' };
@@ -393,6 +416,59 @@ export async function generateReportPdf(repId?: string): Promise<Buffer> {
   });
 }
 
+export async function getDunningConfig(): Promise<string> {
+  const s = await getFollowupSchedule();
+  const lines = [
+    '*Dunning Schedule Config*',
+    '',
+    `📅 Advance notice:  *${s.advance_days} days* before due date`,
+    `🔁 Follow-up 1:     *${s.followup_1_days} days* after overdue notice`,
+    `🔁 Follow-up 2:     *${s.followup_2_days} days* after follow-up 1`,
+    `⚠️ Follow-up 3:     *${s.followup_3_days} days* after follow-up 2`,
+    '',
+    '🚫 *Holiday skip:* Sundays (always)',
+  ];
+  if (s.holidays.length) {
+    lines.push('', '*Public holidays:*');
+    s.holidays.slice().sort().forEach(d => lines.push(`  • ${d}`));
+  } else {
+    lines.push('_No public holidays configured._');
+  }
+  return lines.join('\n');
+}
+
+export async function setDunningAdvance(days: number): Promise<string> {
+  if (days < 1 || days > 60) return '❌ Advance days must be between 1 and 60.';
+  await updateFollowupSchedule({ advance_days: days });
+  return `✅ Advance notice set to *${days} days* before due date.`;
+}
+
+export async function setDunningFollowup(n: 1 | 2 | 3, days: number): Promise<string> {
+  if (days < 1 || days > 30) return '❌ Follow-up days must be between 1 and 30.';
+  const key = `followup_${n}_days` as 'followup_1_days' | 'followup_2_days' | 'followup_3_days';
+  await updateFollowupSchedule({ [key]: days });
+  return `✅ Follow-up ${n} set to *${days} days* after the previous message.`;
+}
+
+export async function setDunningHolidayAdd(date: string): Promise<string> {
+  const s = await getFollowupSchedule();
+  if (s.holidays.includes(date)) return `_${date} is already in the holiday list._`;
+  await updateFollowupSchedule({ holidays: [...s.holidays, date].sort() });
+  return `✅ Added *${date}* to holidays. Total: ${s.holidays.length + 1} date(s).`;
+}
+
+export async function setDunningHolidayRemove(date: string): Promise<string> {
+  const s = await getFollowupSchedule();
+  if (!s.holidays.includes(date)) return `_${date} was not in the holiday list._`;
+  await updateFollowupSchedule({ holidays: s.holidays.filter(d => d !== date) });
+  return `✅ Removed *${date}* from holidays.`;
+}
+
+export async function setDunningHolidayClear(): Promise<string> {
+  await updateFollowupSchedule({ holidays: [] });
+  return '🗑️ All public holidays cleared.';
+}
+
 export async function getDunningStatus(): Promise<string> {
   const todayStart = new Date();
   todayStart.setUTCHours(0, 0, 0, 0);
@@ -450,6 +526,14 @@ export const ADMIN_HELP =
   `• \`sync\` — Refresh Zoho customer list now\n` +
   `• \`run dunning\` — Manually trigger a dunning run now\n` +
   `• \`dunning status\` — Today's dunning messages by step\n` +
+  `• \`dunning config\` — Show follow-up schedule & holidays\n` +
+  `• \`dunning set advance <N>\` — Advance notice days before due\n` +
+  `• \`dunning set followup1 <N>\` — Days after overdue notice\n` +
+  `• \`dunning set followup2 <N>\` — Days after follow-up 1\n` +
+  `• \`dunning set followup3 <N>\` — Days after follow-up 2\n` +
+  `• \`dunning set holiday add YYYY-MM-DD\` — Add public holiday\n` +
+  `• \`dunning set holiday remove YYYY-MM-DD\` — Remove holiday\n` +
+  `• \`dunning set holiday clear\` — Clear all holidays\n` +
   `• \`tasks\` — View all open collection tasks (max 25)\n` +
   `• \`tasks of <name>\` — View tasks for a specific rep\n` +
   `• \`report\` — PDF: last 30 days commitments & tasks (available to all)\n\n` +
